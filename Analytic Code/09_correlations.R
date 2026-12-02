@@ -77,6 +77,7 @@ correlations <- data %>%
   group_by(Bin, type) %>%
   group_modify(~ bootstrap_correlation_gi(.x)) %>%
   ungroup()
+write.csv(correlations, paste0(getwd(), "/results/Correlations/Accuracy_vs_GenomicIndex_correlation.csv"), row.names = FALSE)
 mat <- matrix(NA, nrow = 4, ncol = 3)
 colnames(mat) <- unique(correlations$type)
 rownames(mat) <- unique(correlations$Bin)
@@ -121,6 +122,7 @@ correlations <- data %>%
   group_by(Bin, Tech) %>%
   group_modify(~ bootstrap_correlation_gm(.x)) %>%
   ungroup()
+write.csv(correlations, paste0(getwd(), "/results/Correlations/Accuracy_vs_GenomeModified_correlation.csv"), row.names = FALSE)
 mat <- matrix(NA, nrow = 4, ncol = 3)
 colnames(mat) <- unique(correlations$Tech)
 rownames(mat) <- unique(correlations$Bin)
@@ -148,23 +150,45 @@ ph <- pheatmap(
   height = 5
 )
 
+#### Shared: Spearman rho with BCa bootstrap CI for an arbitrary x/y pair ----
+# Same procedure as 9a/9b (2,000 resamples of cases, seed 42). Spearman is
+# used for every agreement analysis: n = 13, and the distributions are not
+# normal, so Pearson is not appropriate and Kendall adds nothing.
+spearman_boot_xy <- function(data, indices) {
+  d <- data[indices, ]
+  cor(d$x, d$y, method = "spearman")
+}
+bootstrap_correlation_xy <- function(df, n_boot = 2000) {
+  df <- df %>% dplyr::filter(!is.na(x), !is.na(y))
+  set.seed(42)
+  boot_result <- boot(data = df, statistic = spearman_boot_xy, R = n_boot)
+  ci <- tryCatch(boot.ci(boot_result, type = "bca")$bca[4:5],
+                 error = function(e) c(NA_real_, NA_real_))
+  tibble(
+    n = nrow(df),
+    spearman_rho = boot_result$t0,
+    ci_lower = ci[1],
+    ci_upper = ci[2]
+  )
+}
+
 #### 9c. SNP GI v. Methylation GI ----
+# The SNP-array GI does not depend on the methylation bin size, so it is
+# compared against the methylation GI at every bin size (previously the join
+# on Bin silently restricted this to 1 Mb, where the SNP rows were tagged).
 gi <- read.csv(paste0(getwd(), "/results/Genomic_Index/genomicIndexLMS.csv")) %>% 
   dplyr::select(c(Case, Bin, type, gi)) %>%
   dplyr::filter(type != "SNP")
 giSNP <- read.csv(paste0(getwd(), "/results/Genomic_Index/genomicIndexLMS.csv")) %>% 
-  dplyr::select(c(Case, Bin, type, gi)) %>%
   dplyr::filter(type == "SNP") %>%
+  dplyr::distinct(Case, gi) %>%
   dplyr::rename(giSNP = gi)
-gi_combined <- inner_join(gi, giSNP, by = c("Case", "Bin")) %>% 
-  dplyr::select(-c(type.y)) %>%
-  dplyr::rename(Technology = type.x) %>%
-  dplyr::rename(Genomic_Index = gi) %>%
-  dplyr::rename(Genomic_Index_SNP = giSNP)
-crr <- gi_combined %>% group_by(Technology) %>% 
-  summarize(corr_coeff_pearson = cor(Genomic_Index, Genomic_Index_SNP, use = "complete.obs", method = "pearson"),
-            corr_coeff_spearman = cor(Genomic_Index, Genomic_Index_SNP, use = "complete.obs", method = "spearman"),
-            corr_coeff_kendall = cor(Genomic_Index, Genomic_Index_SNP, use = "complete.obs", method = "kendall"))
+gi_combined <- inner_join(gi, giSNP, by = "Case") %>%
+  dplyr::rename(Technology = type, x = gi, y = giSNP)
+crr <- gi_combined %>%
+  group_by(Technology, Bin) %>%
+  group_modify(~ bootstrap_correlation_xy(.x)) %>%
+  ungroup()
 write.csv(crr, "results/Correlations/SNP_Methylation_GI_correlation.csv")
 
 #### 9d. SNP GM v. Methylation GM ----
@@ -175,48 +199,48 @@ GenomeModifiedLMS <- read.csv(paste0(getwd(), "/results/Genome_modified/genome_m
 GenomeModifiedLMS_SNP <- read.csv(paste0(getwd(), "/results/Genome_modified/genome_modifiedLMS.csv")) %>% 
   dplyr::select(-c(X)) %>%
   dplyr::filter(Tech == "SNP") %>%
-  dplyr::rename(valSNP = val) 
+  dplyr::select(Case, valSNP = val)
 
-GenomeModified <- inner_join(GenomeModifiedLMS, GenomeModifiedLMS_SNP, by = c("Case")) %>%
-  dplyr::select(-c(Tech.y, Bin.y)) %>%
-  dplyr::rename(Technology = Tech.x, Bin = Bin.x) %>%
+GenomeModified <- inner_join(GenomeModifiedLMS, GenomeModifiedLMS_SNP, by = "Case") %>%
+  dplyr::rename(Technology = Tech, x = val, y = valSNP) %>%
   group_by(Technology, Bin) %>%
-  summarize(corr_coeff_pearson = cor(val, valSNP, use = "complete.obs", method = "pearson"),
-            distrib_methyl = unname(shapiro.test(val)$statistic["W"]),
-            distrib_SNP = unname(shapiro.test(valSNP)$statistic["W"]),
-            p_val_SNP = unname(shapiro.test(valSNP)$p.value),
-            p_val_methyl = unname(shapiro.test(val)$p.value))
+  group_modify(~ bootstrap_correlation_xy(.x)) %>%
+  ungroup()
 
 write.csv(GenomeModified, paste0(getwd(), "/results/Correlations/SNP_Methylation_GenomeChanged_correlation.csv"))
 
 #### 9e. Genomic Index correlation matrix (all callers incl. SNP) ----
-# Pairwise Pearson r between each caller's 1 Mb Genomic Index and the
-# SNP-array Genomic Index (ground truth), so it's visible at a glance
-# which callers track SNP closely and which don't. LM is skipped here
-# (see 9a's note) since most cases are missing a Genomic Index value
-# for at least one caller, leaving too few complete pairs to correlate.
-gi_wide <- read.csv(paste0(getwd(), "/results/Genomic_Index/genomicIndexLMS.csv")) %>%
-  dplyr::select(Case, Bin, type, gi) %>%
-  dplyr::filter(Bin == 1e+06) %>%
-  tidyr::pivot_wider(id_cols = Case, names_from = type, values_from = gi)
-
-gi_cor <- cor(dplyr::select(gi_wide, -Case), method = "pearson", use = "pairwise.complete.obs")
-
-write.csv(gi_cor, paste0(getwd(), "/results/Correlations/GenomicIndex_correlation_matrix.csv"))
+# Pairwise Spearman rho between each caller's Genomic Index and the
+# SNP-array Genomic Index, one matrix per bin size (the SNP column is the
+# same bin-independent value in each). LM is skipped (see 9a's note) since
+# most cases are missing a Genomic Index value for at least one caller.
+gi_all <- read.csv(paste0(getwd(), "/results/Genomic_Index/genomicIndexLMS.csv")) %>%
+  dplyr::select(Case, Bin, type, gi)
+gi_snp <- gi_all %>% dplyr::filter(type == "SNP") %>% dplyr::distinct(Case, SNP = gi)
 
 pdf(paste0(getwd(), "/results/Correlations/GenomicIndex_correlation_matrix.pdf"), width = 7, height = 7)
-corrplot(
-  gi_cor,
-  method = "color",
-  type = "upper",
-  order = "original",
-  addCoef.col = "black",
-  number.digits = 3,
-  tl.col = "black",
-  tl.srt = 45,
-  col = rev(brewer.pal(n = 7, name = "RdBu")),
-  col.lim = c(-1, 1),
-  title = "Genomic Index Correlation Matrix (1 Mb, Pearson r)",
-  mar = c(0, 0, 2, 0)
-)
+gi_cor_all <- NULL
+for (b in sort(unique(gi_all$Bin[gi_all$type != "SNP"]))) {
+  gi_wide <- gi_all %>%
+    dplyr::filter(type != "SNP", Bin == b) %>%
+    tidyr::pivot_wider(id_cols = Case, names_from = type, values_from = gi) %>%
+    dplyr::full_join(gi_snp, by = "Case")
+  gi_cor <- cor(dplyr::select(gi_wide, -Case), method = "spearman", use = "pairwise.complete.obs")
+  gi_cor_all <- rbind(gi_cor_all, data.frame(Bin = b, Caller = rownames(gi_cor), gi_cor, check.names = FALSE))
+  corrplot(
+    gi_cor,
+    method = "color",
+    type = "upper",
+    order = "original",
+    addCoef.col = "black",
+    number.digits = 3,
+    tl.col = "black",
+    tl.srt = 45,
+    col = rev(brewer.pal(n = 7, name = "RdBu")),
+    col.lim = c(-1, 1),
+    title = paste0("Genomic Index Correlation Matrix (", format(b, scientific = FALSE, big.mark = ","), " bp bins, Spearman rho)"),
+    mar = c(0, 0, 2, 0)
+  )
+}
 dev.off()
+write.csv(gi_cor_all, paste0(getwd(), "/results/Correlations/GenomicIndex_correlation_matrix.csv"), row.names = FALSE)

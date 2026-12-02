@@ -340,7 +340,24 @@ GenomeModified <- function(dfCH3){
   hg19_total <- sum(hg19_info$size)
   
   return((modifiedWidth/hg19_total) * 100)
-  
+
+}
+
+# LM-only SNP-array baseline for GenomeModified(): ChAS reports no
+# "% Genome Changed" for the LM cohort (LMS uses the ChAS value), so it is
+# computed from the ChAS segment-level file: % of the 22-autosome hg19 genome
+# covered by TotalCN segments with |median log2 ratio| >= 0.25, any size.
+# LOH segments are excluded because they repeat the TotalCN coordinates and
+# would double-count the genome.
+SNPGenomeModified <- function(segmentFile){
+  hg19_info <- getChromInfoFromUCSC("hg19") %>% dplyr::filter(assembled == "TRUE")
+  hg19_total <- sum(hg19_info[1:22, ]$size)
+  seg <- read_delim(segmentFile, show_col_types = FALSE) %>%
+    dplyr::filter(Type == "TotalCN", Chromosome %in% as.character(1:22)) %>%
+    dplyr::mutate(seg.mean = as.numeric(`Median Log2 Ratio`)) %>%
+    dplyr::filter(seg.mean <= -0.25 | seg.mean >= 0.25) %>%
+    dplyr::mutate(width = StopPosition - StartPosition)
+  (sum(seg$width) / hg19_total) * 100
 }
 
 

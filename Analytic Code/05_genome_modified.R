@@ -115,20 +115,13 @@ for(tec in techs){
 GenomeModifiedSNP <- NULL
 for(cases in LM_cases){
   
-  SNPDf <- read_delim(paste0(getwd(), "/LabData/LM_SNP_EPIC_array_data/ChAS/ChAS_data_01Feb2026/ChAS_LM_Probe_and_segment_level_data_01Feb2026/STT",
-                      cases, "_Segment_level_data_01Feb2026.segment.txt")) %>% 
-    dplyr::select(c("Chromosome", "StartPosition", "StopPosition" ,"Median Log2 Ratio")) %>%
-    drop_na() %>%
-    dplyr::rename(seg.mean = "Median Log2 Ratio") %>%
-    dplyr::filter(seg.mean <= -0.25 | seg.mean >= 0.25) %>%
-    dplyr::mutate(width = StopPosition - StartPosition) %>%
-    dplyr::filter(width > 1e+06) #1Mb cut off
-  
-  widthSum <- sum(SNPDf$width)
-  
+  # Every altered segment counts (no 1 Mb minimum). Previously this also kept
+  # LOH segments (double-counting the genome), kept chrX/Y, and returned a
+  # fraction rather than a percentage - see SNPGenomeModified().
   result <- data.frame(
     category = paste0(cases, "-DEF-SNP"),
-    val = widthSum/hg19_total
+    val = SNPGenomeModified(paste0(getwd(), "/LabData/LM_SNP_EPIC_array_data/ChAS/ChAS_data_01Feb2026/ChAS_LM_Probe_and_segment_level_data_01Feb2026/STT",
+                                   cases, "_Segment_level_data_01Feb2026.segment.txt"))
   )
   GenomeModifiedSNP <- rbind(GenomeModifiedSNP, result)
 }
